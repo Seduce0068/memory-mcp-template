@@ -25,6 +25,32 @@ Cloudflare Workers と Durable Objects を前提とし、運用リポジトリ�
   コードに埋め込まず、環境変数や secret 管理に置いてください。
 - `.env` 等の秘密ファイルはコミットしないでください。
 
+## MCP 契約・認証・必須設定
+
+### エンドポイント
+
+- memory-mcp: `POST /mcp`（JSON-RPC）
+- gateway: `GET /.well-known/oauth-authorization-server`、`GET /.well-known/oauth-protected-resource`、`POST /register`、`GET/POST /authorize`、`POST /token`、`POST /mcp`、`GET /cli/tools`、`POST /cli/call`
+
+### 提供ツール（memory-mcp）
+
+`create_entities` / `create_relations` / `add_observations` / `delete_entities` / `delete_observations` / `delete_relations` / `read_graph` / `search_nodes` / `open_nodes`
+
+### 認証
+
+- memory-mcp: `MEMORY_TOKEN`（Bearer）。未設定または不一致は 401。
+- gateway: `APPROVAL_CODE`（承認）、`CLI_TOKEN`（/cli）、M2M JWT（設定時）。`ALLOWED_REDIRECT_ORIGINS` は必須です（未設定時はリダイレクトを許可しません）。
+
+### 信頼境界
+
+memory-mcp は単一共有グラフ（Durable Object `graph`）を全トークン保持者に公開します。データ分離・スコープ・監査境界はありません。トークン保持者は読み書き削除を含め全権限を持ちます。
+
+### デプロイ前提と秘密情報
+
+- 必要コマンド: `curl` / `jq` / `openssl` / `rust-script`（rs 版スクリプト使用時）
+- Cloudflare 認証情報ファイル（`~/.config/cloudflare/` 配下）と対象ゾーン/ドメインの事前作成
+- スクリプトが生成する秘密値（MEMORY_TOKEN / APPROVAL_CODE / TOKEN_SECRET）はローカル env ファイルへ 0600 で保存されます。共有・バックアップ時は除外し、ローテーション手順を運用に含めてください。
+
 ## ライセンス
 
 AGPL-3.0（GNU Affero General Public License v3.0）。
