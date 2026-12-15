@@ -268,7 +268,7 @@ function isAllowedRedirectUri(rawUri, env) {
 }
 
 function json(body, status = 200, headers = {}) {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Pragma": "no-cache", ...headers } });
 }
 
 function escapeHtml(s) {
