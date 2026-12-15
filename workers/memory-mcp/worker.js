@@ -372,7 +372,15 @@ export default {
       });
     }
 
-    const body = await request.json();
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32700, message: "Parse error" }, id: null }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     const messages = Array.isArray(body) ? body : [body];
     const out = [];
     for (const m of messages) {
