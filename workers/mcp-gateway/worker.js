@@ -264,7 +264,8 @@ function isAllowedRedirectUri(rawUri, env) {
   if (allowedOrigins !== null) {
     return allowedOrigins.has(parsed.origin);
   }
-  return true;
+  // ALLOWED_REDIRECT_ORIGINS 未設定時は既定で許可しない（fail-closed）。
+  return false;
 }
 
 function json(body, status = 200, headers = {}) {
@@ -516,7 +517,7 @@ export class RateLimiter {
   }
 }
 
-async function checkRate(env, key, { limit = 120, windowMs = 10000, failClosed = false } = {}) {
+async function checkRate(env, key, { limit = 120, windowMs = 10000, failClosed = true } = {}) {
   if (!env?.RATE_LIMITER) {
     if (failClosed) logReject("rate_limiter_binding_missing", { key_prefix: key.split(":")[0] });
     return !failClosed;

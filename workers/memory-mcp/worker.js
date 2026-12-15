@@ -300,7 +300,7 @@ async function checkRate(env, ip) {
     const res = await stub.fetch("https://rate/check?limit=120&window=10000");
     return (await res.json()).allowed;
   } catch {
-    return true;
+    return false; // fail closed on limiter errors/missing binding
   }
 }
 
@@ -372,7 +372,29 @@ export default {
       });
     }
 
-    const body = await request.json();
+    const contentLength = Number(request.headers.get("content-length") || 0);
+    if (contentLength > 262144) {
+      return new Response(JSON.stringify({ error: "request body too large" }), {
+        status: 413,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const rawBody = await request.text();
+    if (rawBody.length > 262144) {
+      return new Response(JSON.stringify({ error: "request body too large" }), {
+        status: 413,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    let body;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return new Response(JSON.stringify({ error: "invalid json" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     const messages = Array.isArray(body) ? body : [body];
     const out = [];
     for (const m of messages) {
