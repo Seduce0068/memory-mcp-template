@@ -8,7 +8,12 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn home() -> String { env::var("HOME").unwrap_or_default() }
+fn home() -> String {
+    match env::var("HOME") {
+        Ok(v) if !v.is_empty() => v,
+        _ => { eprintln!("HOME is not set or empty"); std::process::exit(1); }
+    }
+}
 fn read_trim(path: &str) -> String { fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_default() }
 fn source_env(path: &str) {
     if let Ok(s) = fs::read_to_string(path) {
@@ -70,6 +75,10 @@ fn main() {
         sec
     }};
     env::set_var("TOKEN_SECRET", &token_secret);
+    let allowed_redirect_origins = match env::var("ALLOWED_REDIRECT_ORIGINS") { Ok(v) if !v.trim().is_empty() => v, _ => {
+        eprintln!("ALLOWED_REDIRECT_ORIGINS missing (required: redirect allowlist, e.g. https://client.example.com)");
+        std::process::exit(1);
+    }};
     let _ = Command::new("chmod").args(["600","--",&gw_env]).status();
 
     let tools = r#"["create_entities","create_relations","add_observations","delete_entities","delete_observations","delete_relations","read_graph","search_nodes","open_nodes"]"#;
@@ -81,10 +90,10 @@ fn main() {
     if zid.is_empty() { eprintln!("zone id unavailable"); std::process::exit(1); }
 
     let meta = Command::new("mktemp").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let filter = r#"{main_module:"worker.js", compatibility_date:"2026-11-01", observability:{enabled:true, head_sampling_rate:1}, bindings:[{type:"durable_object_namespace", name:"RATE_LIMITER", class_name:"RateLimiter"},{type:"plain_text", name:"UPSTREAM_URL", text:$url},{type:"secret_text", name:"UPSTREAM_HEADERS", text:$hd},{type:"plain_text", name:"ALLOWED_TOOLS", text:$tl},{type:"secret_text", name:"APPROVAL_CODE", text:$ac},{type:"secret_text", name:"TOKEN_SECRET", text:$ts}]}"#;
+    let filter = r#"{main_module:"worker.js", compatibility_date:"2026-11-01", observability:{enabled:true, head_sampling_rate:1}, bindings:[{type:"durable_object_namespace", name:"RATE_LIMITER", class_name:"RateLimiter"},{type:"plain_text", name:"UPSTREAM_URL", text:$url},{type:"secret_text", name:"UPSTREAM_HEADERS", text:$hd},{type:"plain_text", name:"ALLOWED_TOOLS", text:$tl},{type:"secret_text", name:"APPROVAL_CODE", text:$ac},{type:"secret_text", name:"TOKEN_SECRET", text:$ts},{type:"plain_text", name:"ALLOWED_REDIRECT_ORIGINS", text:$aro}]}"#;
     if meta.is_empty() { eprintln!("mktemp failed"); std::process::exit(1); }
     let f = fs::File::create(&meta).unwrap_or_else(|e| { eprintln!("failed to open temp file {}: {}", meta, e); std::process::exit(1); });
-    let _ = Command::new("jq").args(["-n","--arg","url","https://memory-mcp.example.invalid/mcp","--arg","hd",&headers,"--arg","tl",tools,"--arg","ac",&approval,"--arg","ts",&token_secret,filter]).stdout(f).status();
+    let _ = Command::new("jq").args(["-n","--arg","url","https://memory-mcp.example.invalid/mcp","--arg","hd",&headers,"--arg","tl",tools,"--arg","ac",&approval,"--arg","ts",&token_secret,"--arg","aro",&allowed_redirect_origins,filter]).stdout(f).status();
     let _ = Command::new("chmod").args(["600","--",&meta]).status();
 
     println!("== deploy {}", worker);

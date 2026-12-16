@@ -39,7 +39,11 @@ Cloudflare Workers と Durable Objects を前提とし、運用リポジトリ�
 ### 認証
 
 - memory-mcp: `MEMORY_TOKEN`（Bearer）。未設定または不一致は 401。
-- gateway: `APPROVAL_CODE`（承認）、`CLI_TOKEN`（/cli）、M2M JWT（設定時）。`ALLOWED_REDIRECT_ORIGINS` は必須です（未設定時はリダイレクトを許可しません）。
+- gateway: `APPROVAL_CODE`（承認）、`CLI_TOKEN`（/cli）、M2M JWT（設定時）。`ALLOWED_REDIRECT_ORIGINS` は必須です（未設定時はリダイレクトを許可しません）。デプロイスクリプトは未設定時に停止します。
+
+```bash
+export ALLOWED_REDIRECT_ORIGINS='https://client.example.com'
+```
 
 ### 信頼境界
 
