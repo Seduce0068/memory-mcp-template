@@ -7,7 +7,7 @@
 //   APPROVAL_CODE            承認コード
 //   TOKEN_SECRET             HMAC 鍵
 //   TOKEN_VERSION            (任意) トークン世代番号（既定 "1"。値を上げると旧トークンを一括失効）
-//   ALLOWED_REDIRECT_ORIGINS (任意) 許可する OAuth redirect_uri オリジン（JSON 配列またはカンマ区切り）
+//   ALLOWED_REDIRECT_ORIGINS (必須) 許可する OAuth redirect_uri オリジン（JSON 配列またはカンマ区切り）。未設定時は全リダイレクトを拒否する
 //   MAX_REFRESH_AGE_DAYS     (任意) refresh_token の絶対最大寿命（日数、既定 90）。
 //                            ※ abs_exp 未付与の旧 refresh_token は初回リフレッシュ時に now + MAX_REFRESH_AGE_DAYS が付与される。
 //                            ※ 値を引き下げても既発行トークンの abs_exp は短縮されないため、即時失効には TOKEN_VERSION を上げる。
