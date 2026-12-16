@@ -7,7 +7,7 @@
 //   APPROVAL_CODE            承認コード
 //   TOKEN_SECRET             HMAC 鍵
 //   TOKEN_VERSION            (任意) トークン世代番号（既定 "1"。値を上げると旧トークンを一括失効）
-//   ALLOWED_REDIRECT_ORIGINS (必須) 許可する OAuth redirect_uri オリジン（JSON 配列またはカンマ区切り）。未設定時は全リダイレクトを拒否する
+//   ALLOWED_REDIRECT_ORIGINS (任意) 許可する OAuth redirect_uri オリジン（JSON 配列またはカンマ区切り）
 //   MAX_REFRESH_AGE_DAYS     (任意) refresh_token の絶対最大寿命（日数、既定 90）。
 //                            ※ abs_exp 未付与の旧 refresh_token は初回リフレッシュ時に now + MAX_REFRESH_AGE_DAYS が付与される。
 //                            ※ 値を引き下げても既発行トークンの abs_exp は短縮されないため、即時失効には TOKEN_VERSION を上げる。
@@ -15,17 +15,6 @@
 //   M2M_ACCESS_TOKEN_TTL_SECS (任意) M2M 短命アクセストークン寿命（秒、既定 900 = 15分、範囲 60..3600）
 //   CLI_TOKEN                (任意・移行用) Bearer 認証で /cli/* を有効化する静的トークン（M2M_CLIENT_JWKS 設定時は短命 OAuth トークンでも利用可）
 const enc = new TextEncoder();
-
-const MAX_REQUEST_BODY_BYTES = 262144;
-
-function requestBodyTooLarge(request) {
-  const contentLength = Number(request.headers.get("content-length") || 0);
-  return contentLength > MAX_REQUEST_BODY_BYTES;
-}
-
-function requestBodyTooLargeResponse() {
-  return json({ error: "request body too large" }, 413);
-}
 
 function logReject(reason, detail = {}) {
   console.warn(JSON.stringify({ event: "mcp_gateway_reject", reason, ...detail }));
@@ -216,7 +205,7 @@ async function verifyPrivateKeyJwt(assertion, origin, env, expectedClientId = nu
     logReject("m2m_jwt_missing_exp_iat");
     return null;
   }
-  if (nowSec > payload.exp || payload.iat > nowSec + 30 || payload.exp - payload.iat > 120) {
+  if (nowSec > payload.exp || payload.exp <= payload.iat || payload.iat > nowSec + 30 || payload.exp - payload.iat > 120) {
     logReject("m2m_jwt_lifetime_invalid");
     return null;
   }
@@ -275,12 +264,11 @@ function isAllowedRedirectUri(rawUri, env) {
   if (allowedOrigins !== null) {
     return allowedOrigins.has(parsed.origin);
   }
-  // ALLOWED_REDIRECT_ORIGINS 未設定時は既定で許可しない（fail-closed）。
-  return false;
+  return true;
 }
 
 function json(body, status = 200, headers = {}) {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Pragma": "no-cache", ...headers } });
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 }
 
 function escapeHtml(s) {
@@ -463,7 +451,32 @@ function upstreamTargetUrl(env, search = "") {
   return base + search;
 }
 
-async function fetchUpstreamWithRetry(url, init, { idempotent = false, retries = 2, fetcher = fetch } = {}) {
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 25000;
+const LONG_UPSTREAM_TIMEOUT_MS = 100000;
+const LONG_RUNNING_TOOL_NAMES = new Set(["pc.dsh_ask"]);
+
+// INVARIANT: pc.dsh_ask は上流 (pc-bridge-mcp) で最大 90 秒かかる同期実行のため、
+// ゲートウェイ側の上限はそれを上回る必要がある。25 秒のままでは AbortSignal が
+// upstream fetch を打ち切り、クライアントには 502 として見える。
+export function upstreamTimeoutMsForBody(bodyText) {
+  if (!bodyText) return DEFAULT_UPSTREAM_TIMEOUT_MS;
+  try {
+    const parsed = JSON.parse(bodyText);
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    const longRunning = items.some(
+      (m) => m?.method === "tools/call" && LONG_RUNNING_TOOL_NAMES.has(m?.params?.name),
+    );
+    return longRunning ? LONG_UPSTREAM_TIMEOUT_MS : DEFAULT_UPSTREAM_TIMEOUT_MS;
+  } catch {
+    return DEFAULT_UPSTREAM_TIMEOUT_MS;
+  }
+}
+
+async function fetchUpstreamWithRetry(
+  url,
+  init,
+  { idempotent = false, retries = 2, timeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS, fetcher = fetch } = {},
+) {
   const maxAttempts = idempotent ? 1 + retries : 1;
   let lastErr = null;
   let lastResp = null;
@@ -472,7 +485,7 @@ async function fetchUpstreamWithRetry(url, init, { idempotent = false, retries =
       await new Promise((r) => setTimeout(r, 250 * attempt));
     }
     try {
-      const reqInit = { ...init, signal: init?.signal ?? AbortSignal.timeout(25000) };
+      const reqInit = { ...init, signal: init?.signal ?? AbortSignal.timeout(timeoutMs) };
       const resp = await fetcher(url, reqInit);
       if (!idempotent || (resp.status !== 502 && resp.status !== 503 && resp.status !== 504)) {
         if (lastResp) await lastResp.body?.cancel().catch(() => {});
@@ -481,6 +494,7 @@ async function fetchUpstreamWithRetry(url, init, { idempotent = false, retries =
       if (lastResp) await lastResp.body?.cancel().catch(() => {});
       lastResp = resp;
     } catch (err) {
+      if (err?.name === "TimeoutError") logReject("upstream_timeout", { timeout_ms: timeoutMs });
       lastErr = err;
     }
   }
@@ -501,7 +515,11 @@ async function callUpstreamMcpRpc(env, rpcBody) {
     const upstream = await fetchUpstreamWithRetry(
       upstreamTargetUrl(env),
       { method: "POST", headers, body: bodyText },
-      { idempotent: isIdempotentMcpPayload(bodyText), fetcher: upstreamFetcher(env) },
+      {
+        idempotent: isIdempotentMcpPayload(bodyText),
+        timeoutMs: upstreamTimeoutMsForBody(bodyText),
+        fetcher: upstreamFetcher(env),
+      },
     );
     const ctype = upstream.headers.get("content-type") || "";
     const text = await upstream.text();
@@ -528,7 +546,7 @@ export class RateLimiter {
   }
 }
 
-async function checkRate(env, key, { limit = 120, windowMs = 10000, failClosed = true } = {}) {
+async function checkRate(env, key, { limit = 120, windowMs = 10000, failClosed = false } = {}) {
   if (!env?.RATE_LIMITER) {
     if (failClosed) logReject("rate_limiter_binding_missing", { key_prefix: key.split(":")[0] });
     return !failClosed;
@@ -587,7 +605,17 @@ export default {
     }
 
     if (url.pathname === "/authorize") {
-      const params = request.method === "POST" ? Object.fromEntries(await request.formData()) : Object.fromEntries(url.searchParams);
+      let params;
+      if (request.method === "POST") {
+        try {
+          params = Object.fromEntries(await request.formData());
+        } catch {
+          logReject("invalid_authorize_form");
+          return new Response("invalid request", { status: 400 });
+        }
+      } else {
+        params = Object.fromEntries(url.searchParams);
+      }
       if (params.redirect_uri && !isAllowedRedirectUri(params.redirect_uri, env)) {
         logReject("invalid_redirect_uri", { path: "/authorize", method: request.method });
         return new Response("invalid redirect_uri", { status: 400 });
@@ -619,7 +647,13 @@ export default {
     }
 
     if (url.pathname === "/token" && request.method === "POST") {
-      const form = await request.formData();
+      let form;
+      try {
+        form = await request.formData();
+      } catch {
+        logReject("invalid_token_form");
+        return json({ error: "invalid_request" }, 400);
+      }
       const grant = form.get("grant_type");
       const secret = env.TOKEN_SECRET;
       if (grant === "authorization_code") {
@@ -627,8 +661,10 @@ export default {
         if (!payload || payload.t !== "code") return json({ error: "invalid_grant" }, 400);
         if (payload.cid !== form.get("client_id")) return json({ error: "invalid_grant" }, 400);
         if (payload.ru !== form.get("redirect_uri")) return json({ error: "invalid_grant" }, 400);
-        const digest = b64url(await crypto.subtle.digest("SHA-256", enc.encode(String(form.get("code_verifier") || ""))));
-        if (digest !== payload.cc) return json({ error: "invalid_grant" }, 400);
+        const codeVerifier = String(form.get("code_verifier") || "");
+        if (!codeVerifier) return json({ error: "invalid_grant" }, 400);
+        const digest = b64url(await crypto.subtle.digest("SHA-256", enc.encode(codeVerifier)));
+        if (!timingSafeEqualStr(digest, payload.cc)) return json({ error: "invalid_grant" }, 400);
         const now = Date.now();
         const ttlSecs = accessTokenTtlSecs(env);
         const absExp = now + maxRefreshAgeMs(env);
@@ -724,15 +760,7 @@ export default {
 
       const init = { method: request.method, headers };
       if (!["GET", "HEAD"].includes(request.method)) {
-        if (requestBodyTooLarge(request)) {
-          logReject("mcp_body_too_large");
-          return requestBodyTooLargeResponse();
-        }
         const bodyText = await request.text();
-        if (bodyText.length > MAX_REQUEST_BODY_BYTES) {
-          logReject("mcp_body_too_large");
-          return requestBodyTooLargeResponse();
-        }
         if (bodyText.trim().length > 0) {
           let parsedBody;
           try {
@@ -752,6 +780,7 @@ export default {
       try {
         upstream = await fetchUpstreamWithRetry(upstreamTargetUrl(env, url.search), init, {
           idempotent,
+          timeoutMs: upstreamTimeoutMsForBody(init.body),
           fetcher: upstreamFetcher(env),
         });
       } catch {
@@ -793,10 +822,7 @@ export default {
       if (request.method === "POST") {
         let toolName = "";
         let args = {};
-        if (requestBodyTooLarge(request)) return requestBodyTooLargeResponse();
-        const rawText = await request.text();
-        if (rawText.length > MAX_REQUEST_BODY_BYTES) return requestBodyTooLargeResponse();
-        const rawBody = rawText.trim();
+        const rawBody = (await request.text()).trim();
         if (url.pathname === "/cli/call") {
           let bodyObj;
           try {

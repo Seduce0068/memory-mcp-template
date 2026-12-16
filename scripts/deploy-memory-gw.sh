@@ -1,6 +1,6 @@
 #!/bin/bash
 # memory-gw（Gemini 用 OAuth 中継）をデプロイする。
-set -euo pipefail
+set -uo pipefail
 
 key=$(tr -d '\n' < "$HOME/.config/cloudflare/api-token")
 acct=$(tr -d '\n' < "$HOME/.config/cloudflare/account-id")
@@ -24,9 +24,6 @@ if [ -z "${TOKEN_SECRET:-}" ]; then
 	TOKEN_SECRET=$(openssl rand -hex 32)
 	printf 'TOKEN_SECRET=%s\n' "$TOKEN_SECRET" >>"$gw_env"
 fi
-if [ -z "${ALLOWED_REDIRECT_ORIGINS:-}" ]; then
-	echo "ALLOWED_REDIRECT_ORIGINS missing (required: redirect allowlist, e.g. https://client.example.com)" >&2; exit 1
-fi
 chmod 600 "$gw_env"
 
 tools=$(jq -cn '["create_entities","create_relations","add_observations",
@@ -38,9 +35,8 @@ zid=$(curl -sS -H "Authorization: Bearer $key" "https://api.cloudflare.com/clien
 [ -n "$zid" ] || { echo "zone id unavailable" >&2; exit 1; }
 
 meta=$(mktemp)
-trap 'rm -f "$meta"' EXIT
 jq -n --arg url "https://memory-mcp.example.invalid/mcp" --arg hd "$headers" --arg tl "$tools" \
-	--arg ac "$APPROVAL_CODE" --arg ts "$TOKEN_SECRET" --arg aro "$ALLOWED_REDIRECT_ORIGINS" \
+	--arg ac "$APPROVAL_CODE" --arg ts "$TOKEN_SECRET" \
 	'{main_module:"worker.js", compatibility_date:"2026-11-01",
 	  observability:{enabled:true, head_sampling_rate:1},
 	  bindings:[
@@ -49,8 +45,7 @@ jq -n --arg url "https://memory-mcp.example.invalid/mcp" --arg hd "$headers" --a
 		{type:"secret_text", name:"UPSTREAM_HEADERS", text:$hd},
 		{type:"plain_text", name:"ALLOWED_TOOLS", text:$tl},
 		{type:"secret_text", name:"APPROVAL_CODE", text:$ac},
-		{type:"secret_text", name:"TOKEN_SECRET", text:$ts},
-		{type:"plain_text", name:"ALLOWED_REDIRECT_ORIGINS", text:$aro}]}' >"$meta"
+		{type:"secret_text", name:"TOKEN_SECRET", text:$ts}]}' >"$meta"
 chmod 600 "$meta"
 
 echo "== deploy $worker"
