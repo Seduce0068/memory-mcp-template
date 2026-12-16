@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import worker from "./worker.js";
+import worker, { MemoryStore } from "./worker.js";
 
 const originalResponse = globalThis.Response;
 const originalHeaders = globalThis.Headers;
@@ -88,6 +88,55 @@ test("memory-mcp accepts valid Bearer token", async () => {
     env,
   );
   assert.equal(res.status, 200);
+});
+
+
+test("MemoryStore delete_observations reports actual removed count", async () => {
+  let stored = {
+    entities: [{ name: "a", entityType: "note", observations: ["keep", "drop"] }],
+    relations: [],
+  };
+  let puts = 0;
+  const store = new MemoryStore({
+    storage: {
+      get: async () => stored,
+      put: async (_k, v) => {
+        puts += 1;
+        stored = v;
+      },
+    },
+  });
+  const delReq = {
+    json: async () => ({
+      op: "delete_observations",
+      args: { deletions: [{ entityName: "a", observations: ["drop", "missing1", "missing2"] }] },
+    }),
+  };
+  const delRes = await store.fetch(delReq);
+  const delData = await delRes.json();
+  assert.deepEqual(delData.result.removed, [{ entityName: "a", count: 1 }]);
+  assert.deepEqual(stored.entities[0].observations, ["keep"]);
+  assert.equal(puts, 1);
+
+  const readRes = await store.fetch({ json: async () => ({ op: "read_graph", args: {} }) });
+  const readData = await readRes.json();
+  assert.equal(readData.result.entities.length, 1);
+  assert.equal(puts, 1);
+});
+
+test("memory-mcp returns JSON-RPC Invalid Request (-32600) for null or primitive bodies", async () => {
+  const nullReq = {
+    url: "https://example.test/mcp",
+    method: "POST",
+    headers: {
+      get: (name) => (String(name).toLowerCase() === "authorization" ? "Bearer valid-token" : null),
+    },
+    text: async () => "null",
+  };
+  const res = await worker.fetch(nullReq, env);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.error?.code, -32600);
 });
 
 test.after(() => {
