@@ -47,6 +47,7 @@ function request(url, headers = {}, method = "POST") {
       get: (name) => headers[name] ?? headers[String(name).toLowerCase()] ?? null,
     },
     json: async () => ({}),
+    text: async () => "{}",
     arrayBuffer: async () => new ArrayBuffer(0),
   };
 }

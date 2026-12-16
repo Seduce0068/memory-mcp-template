@@ -20,6 +20,9 @@ function makeEnv(overrides = {}) {
     ALLOWED_TOOLS: JSON.stringify(["pc.system_status", "pc.dsh_run_status"]),
     APPROVAL_CODE: "approve-123",
     TOKEN_SECRET: "unit-test-hmac-secret-0123456789",
+    // Redirect allowlist is fail-closed when unset; tests issue tokens for
+    // https://client.example/cb by default. Rejection tests override this.
+    ALLOWED_REDIRECT_ORIGINS: "https://client.example",
     RATE_LIMITER: allowAllLimiter(),
     ...overrides,
   };
@@ -300,7 +303,7 @@ test("authorize and register reject fragment, userinfo, non-HTTPS remote, and un
   const okLoopback = await issueTokens(env, "http://127.0.0.1:8787/callback");
   assert.ok(okLoopback.access_token);
 
-  const openEnv = makeEnv();
+  const openEnv = makeEnv({ ALLOWED_REDIRECT_ORIGINS: "https://any-client.example" });
   const openHttps = await issueTokens(openEnv, "https://any-client.example/cb");
   assert.ok(openHttps.access_token);
   const openBadFrag = await worker.fetch(
