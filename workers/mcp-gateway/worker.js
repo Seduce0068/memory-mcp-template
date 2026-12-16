@@ -16,6 +16,17 @@
 //   CLI_TOKEN                (任意・移行用) Bearer 認証で /cli/* を有効化する静的トークン（M2M_CLIENT_JWKS 設定時は短命 OAuth トークンでも利用可）
 const enc = new TextEncoder();
 
+const MAX_REQUEST_BODY_BYTES = 262144;
+
+function requestBodyTooLarge(request) {
+  const contentLength = Number(request.headers.get("content-length") || 0);
+  return contentLength > MAX_REQUEST_BODY_BYTES;
+}
+
+function requestBodyTooLargeResponse() {
+  return json({ error: "request body too large" }, 413);
+}
+
 function logReject(reason, detail = {}) {
   console.warn(JSON.stringify({ event: "mcp_gateway_reject", reason, ...detail }));
 }
@@ -713,7 +724,15 @@ export default {
 
       const init = { method: request.method, headers };
       if (!["GET", "HEAD"].includes(request.method)) {
+        if (requestBodyTooLarge(request)) {
+          logReject("mcp_body_too_large");
+          return requestBodyTooLargeResponse();
+        }
         const bodyText = await request.text();
+        if (bodyText.length > MAX_REQUEST_BODY_BYTES) {
+          logReject("mcp_body_too_large");
+          return requestBodyTooLargeResponse();
+        }
         if (bodyText.trim().length > 0) {
           let parsedBody;
           try {
@@ -774,7 +793,10 @@ export default {
       if (request.method === "POST") {
         let toolName = "";
         let args = {};
-        const rawBody = (await request.text()).trim();
+        if (requestBodyTooLarge(request)) return requestBodyTooLargeResponse();
+        const rawText = await request.text();
+        if (rawText.length > MAX_REQUEST_BODY_BYTES) return requestBodyTooLargeResponse();
+        const rawBody = rawText.trim();
         if (url.pathname === "/cli/call") {
           let bodyObj;
           try {

@@ -733,3 +733,34 @@ test("M2M jti replay window is at least 180s to cover 120s lifetime plus 30s fut
   const second = await worker.fetch(makeReq(), env);
   assert.equal(second.status, 401);
 });
+
+test("gateway rejects oversized request bodies with 413 on /mcp and /cli/call", async () => {
+  const env = makeEnv({ CLI_TOKEN: "cli-test-token-for-body-limit" });
+  const oversized = "x".repeat(262145);
+
+  const cliRes = await worker.fetch(
+    new Request("https://gw.example/cli/call", {
+      method: "POST",
+      headers: { Authorization: "Bearer cli-test-token-for-body-limit", "Content-Type": "application/json" },
+      body: oversized,
+    }),
+    env,
+  );
+  assert.equal(cliRes.status, 413);
+
+  const accessToken = await signTestToken(env.TOKEN_SECRET, {
+    t: "at",
+    v: "1",
+    cid: "mcp-client-1",
+    exp: Date.now() + 3600_000,
+  });
+  const mcpRes = await worker.fetch(
+    new Request("https://gw.example/mcp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json", Accept: "application/json" },
+      body: oversized,
+    }),
+    env,
+  );
+  assert.equal(mcpRes.status, 413);
+});
