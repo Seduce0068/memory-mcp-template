@@ -390,7 +390,7 @@ export default {
     try {
       body = JSON.parse(rawBody);
     } catch {
-      return new Response(JSON.stringify({ error: "invalid json" }), {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32700, message: "Parse error" }, id: null }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
       });
