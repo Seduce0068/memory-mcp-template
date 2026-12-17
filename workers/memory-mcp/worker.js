@@ -220,8 +220,9 @@ function applyOp(graph, op, args) {
         const e = find(d.entityName);
         if (!e) continue;
         const drop = new Set(d.observations || []);
+        const before = e.observations.length;
         e.observations = e.observations.filter((o) => !drop.has(o));
-        removed.push({ entityName: d.entityName, count: drop.size });
+        removed.push({ entityName: d.entityName, count: before - e.observations.length });
       }
       return { removed };
     }
@@ -264,6 +265,8 @@ function applyOp(graph, op, args) {
   }
 }
 
+const READ_ONLY_OPS = new Set(["read_graph", "search_nodes", "open_nodes"]);
+
 export class MemoryStore {
   constructor(state) {
     this.state = state;
@@ -272,7 +275,9 @@ export class MemoryStore {
     const body = await request.json();
     let graph = (await this.state.storage.get("graph")) || emptyGraph();
     const result = applyOp(graph, body.op, body.args || {});
-    await this.state.storage.put("graph", graph);
+    if (!READ_ONLY_OPS.has(body.op)) {
+      await this.state.storage.put("graph", graph);
+    }
     return Response.json({ ok: true, result });
   }
 }
@@ -317,6 +322,9 @@ function textResult(payload, isError = false) {
 }
 
 async function handle(message, env) {
+  if (!message || typeof message !== "object" || Array.isArray(message)) {
+    return jsonRpcError(null, -32600, "Invalid Request");
+  }
   const { id, method, params } = message;
   if (method === "initialize") {
     return jsonRpc(id, {
