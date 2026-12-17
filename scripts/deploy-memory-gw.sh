@@ -1,6 +1,6 @@
 #!/bin/bash
 # memory-gw（Gemini 用 OAuth 中継）をデプロイする。
-set -uo pipefail
+set -euo pipefail
 
 key=$(tr -d '\n' < "$HOME/.config/cloudflare/api-token")
 acct=$(tr -d '\n' < "$HOME/.config/cloudflare/account-id")
@@ -35,6 +35,7 @@ zid=$(curl -sS -H "Authorization: Bearer $key" "https://api.cloudflare.com/clien
 [ -n "$zid" ] || { echo "zone id unavailable" >&2; exit 1; }
 
 meta=$(mktemp)
+trap 'rm -f "$meta"' EXIT
 jq -n --arg url "https://memory-mcp.example.invalid/mcp" --arg hd "$headers" --arg tl "$tools" \
 	--arg ac "$APPROVAL_CODE" --arg ts "$TOKEN_SECRET" \
 	'{main_module:"worker.js", compatibility_date:"2026-11-01",
@@ -49,12 +50,15 @@ jq -n --arg url "https://memory-mcp.example.invalid/mcp" --arg hd "$headers" --a
 chmod 600 "$meta"
 
 echo "== deploy $worker"
-curl -sS -X PUT "${base}/workers/scripts/${worker}" \
+deploy_resp=$(curl -sS -X PUT "${base}/workers/scripts/${worker}" \
 	-H "Authorization: Bearer $key" \
 	-F "metadata=@${meta};type=application/json" \
-	-F "worker.js=@${src};filename=worker.js;type=application/javascript+module" |
-	jq -c '{success, errors}'
-rm -f "$meta"
+	-F "worker.js=@${src};filename=worker.js;type=application/javascript+module")
+printf '%s\n' "$deploy_resp" | jq -c '{success, errors}'
+if [ "$(printf '%s' "$deploy_resp" | jq -r '.success // false')" != "true" ]; then
+	echo "deploy failed for $worker" >&2
+	exit 1
+fi
 
 echo "== custom domain"
 curl -sS -X PUT "${base}/workers/domains" \
