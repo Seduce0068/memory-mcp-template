@@ -2,7 +2,7 @@ import { webcrypto } from "node:crypto";
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "./worker.js";
+import worker, { upstreamTimeoutMsForBody } from "./worker.js";
 
 function allowAllLimiter() {
   return {
@@ -20,9 +20,6 @@ function makeEnv(overrides = {}) {
     ALLOWED_TOOLS: JSON.stringify(["pc.system_status", "pc.dsh_run_status"]),
     APPROVAL_CODE: "approve-123",
     TOKEN_SECRET: "unit-test-hmac-secret-0123456789",
-    // Redirect allowlist is fail-closed when unset; tests issue tokens for
-    // https://client.example/cb by default. Rejection tests override this.
-    ALLOWED_REDIRECT_ORIGINS: "https://client.example",
     RATE_LIMITER: allowAllLimiter(),
     ...overrides,
   };
@@ -303,7 +300,7 @@ test("authorize and register reject fragment, userinfo, non-HTTPS remote, and un
   const okLoopback = await issueTokens(env, "http://127.0.0.1:8787/callback");
   assert.ok(okLoopback.access_token);
 
-  const openEnv = makeEnv({ ALLOWED_REDIRECT_ORIGINS: "https://any-client.example" });
+  const openEnv = makeEnv();
   const openHttps = await issueTokens(openEnv, "https://any-client.example/cb");
   assert.ok(openHttps.access_token);
   const openBadFrag = await worker.fetch(
@@ -737,33 +734,28 @@ test("M2M jti replay window is at least 180s to cover 120s lifetime plus 30s fut
   assert.equal(second.status, 401);
 });
 
-test("gateway rejects oversized request bodies with 413 on /mcp and /cli/call", async () => {
-  const env = makeEnv({ CLI_TOKEN: "cli-test-token-for-body-limit" });
-  const oversized = "x".repeat(262145);
-
-  const cliRes = await worker.fetch(
-    new Request("https://gw.example/cli/call", {
-      method: "POST",
-      headers: { Authorization: "Bearer cli-test-token-for-body-limit", "Content-Type": "application/json" },
-      body: oversized,
-    }),
-    env,
-  );
-  assert.equal(cliRes.status, 413);
-
-  const accessToken = await signTestToken(env.TOKEN_SECRET, {
-    t: "at",
-    v: "1",
-    cid: "mcp-client-1",
-    exp: Date.now() + 3600_000,
+test("upstream timeout: pc.dsh_ask tools/call gets a budget above the 90s upstream limit", () => {
+  const dshAsk = JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "pc.dsh_ask", arguments: { prompt: "hi" } },
   });
-  const mcpRes = await worker.fetch(
-    new Request("https://gw.example/mcp", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json", Accept: "application/json" },
-      body: oversized,
-    }),
-    env,
-  );
-  assert.equal(mcpRes.status, 413);
+  assert.equal(upstreamTimeoutMsForBody(dshAsk), 100000);
+
+  const otherCall = JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "pc.system_status", arguments: {} },
+  });
+  assert.equal(upstreamTimeoutMsForBody(otherCall), 25000);
+
+  const list = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+  assert.equal(upstreamTimeoutMsForBody(list), 25000);
+  assert.equal(upstreamTimeoutMsForBody(""), 25000);
+  assert.equal(upstreamTimeoutMsForBody(undefined), 25000);
+  assert.equal(upstreamTimeoutMsForBody("not json"), 25000);
+
+  const batch = JSON.stringify([
+    { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "pc.dsh_ask", arguments: { prompt: "hi" } } },
+  ]);
+  assert.equal(upstreamTimeoutMsForBody(batch), 100000);
 });

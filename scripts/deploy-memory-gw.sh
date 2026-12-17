@@ -24,9 +24,6 @@ if [ -z "${TOKEN_SECRET:-}" ]; then
 	TOKEN_SECRET=$(openssl rand -hex 32)
 	printf 'TOKEN_SECRET=%s\n' "$TOKEN_SECRET" >>"$gw_env"
 fi
-if [ -z "${ALLOWED_REDIRECT_ORIGINS:-}" ]; then
-	echo "ALLOWED_REDIRECT_ORIGINS missing (required: redirect allowlist, e.g. https://client.example.com)" >&2; exit 1
-fi
 chmod 600 "$gw_env"
 
 tools=$(jq -cn '["create_entities","create_relations","add_observations",
@@ -40,7 +37,7 @@ zid=$(curl -sS -H "Authorization: Bearer $key" "https://api.cloudflare.com/clien
 meta=$(mktemp)
 trap 'rm -f "$meta"' EXIT
 jq -n --arg url "https://memory-mcp.example.invalid/mcp" --arg hd "$headers" --arg tl "$tools" \
-	--arg ac "$APPROVAL_CODE" --arg ts "$TOKEN_SECRET" --arg aro "$ALLOWED_REDIRECT_ORIGINS" \
+	--arg ac "$APPROVAL_CODE" --arg ts "$TOKEN_SECRET" \
 	'{main_module:"worker.js", compatibility_date:"2026-11-01",
 	  observability:{enabled:true, head_sampling_rate:1},
 	  bindings:[
@@ -49,17 +46,19 @@ jq -n --arg url "https://memory-mcp.example.invalid/mcp" --arg hd "$headers" --a
 		{type:"secret_text", name:"UPSTREAM_HEADERS", text:$hd},
 		{type:"plain_text", name:"ALLOWED_TOOLS", text:$tl},
 		{type:"secret_text", name:"APPROVAL_CODE", text:$ac},
-		{type:"secret_text", name:"TOKEN_SECRET", text:$ts},
-		{type:"plain_text", name:"ALLOWED_REDIRECT_ORIGINS", text:$aro}]}' >"$meta"
+		{type:"secret_text", name:"TOKEN_SECRET", text:$ts}]}' >"$meta"
 chmod 600 "$meta"
 
 echo "== deploy $worker"
-curl -sS -X PUT "${base}/workers/scripts/${worker}" \
+deploy_resp=$(curl -sS -X PUT "${base}/workers/scripts/${worker}" \
 	-H "Authorization: Bearer $key" \
 	-F "metadata=@${meta};type=application/json" \
-	-F "worker.js=@${src};filename=worker.js;type=application/javascript+module" |
-	jq -c '{success, errors}'
-rm -f "$meta"
+	-F "worker.js=@${src};filename=worker.js;type=application/javascript+module")
+printf '%s\n' "$deploy_resp" | jq -c '{success, errors}'
+if [ "$(printf '%s' "$deploy_resp" | jq -r '.success // false')" != "true" ]; then
+	echo "deploy failed for $worker" >&2
+	exit 1
+fi
 
 echo "== custom domain"
 curl -sS -X PUT "${base}/workers/domains" \

@@ -33,12 +33,15 @@ jq -n --arg t "$MEMORY_TOKEN" \
 chmod 600 "$meta"
 
 echo "== deploy $worker"
-curl -sS -X PUT "${base}/workers/scripts/${worker}" \
+deploy_resp=$(curl -sS -X PUT "${base}/workers/scripts/${worker}" \
 	-H "Authorization: Bearer $key" \
 	-F "metadata=@${meta};type=application/json" \
-	-F "worker.js=@${src};filename=worker.js;type=application/javascript+module" |
-	jq -c '{success, errors}'
-rm -f "$meta"
+	-F "worker.js=@${src};filename=worker.js;type=application/javascript+module")
+printf '%s\n' "$deploy_resp" | jq -c '{success, errors}'
+if [ "$(printf '%s' "$deploy_resp" | jq -r '.success // false')" != "true" ]; then
+	echo "deploy failed for $worker" >&2
+	exit 1
+fi
 
 echo "== custom domain"
 curl -sS -X PUT "${base}/workers/domains" \
