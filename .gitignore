@@ -1,0 +1,21 @@
+# secrets / local-only
+.env
+.env.*
+*.env
+.dev.vars
+.dev.vars.*
+secrets/
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+*token*
+*credential*
+*secret*
+*.log
+
+# Cloudflare / Node / OS
+.wrangler/
+node_modules/
+.DS_Store
