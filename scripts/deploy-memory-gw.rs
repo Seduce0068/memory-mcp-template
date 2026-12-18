@@ -76,7 +76,7 @@ fn main() {
     println!("== deploy {}", worker);
     let resp = Command::new("curl").args(["-sS","-X","PUT",&format!("{}/workers/scripts/{}",base,worker)]).arg("-H").arg(format!("Authorization: Bearer {}",key)).arg("-F").arg(format!("metadata=@{};type=application/json",meta)).arg("-F").arg(format!("worker.js=@{};filename=worker.js;type=application/javascript+module",src)).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     let filtered = jq_stdin(&resp, &["-c","{success, errors}"]);
-    if filtered.trim().is_empty() { print!("{}", resp.chars().take(300).collect::<String>()); } else { print!("{}", filtered); }
+    if filtered.trim().is_empty() { let end = resp.len().min(300); print!("{}", &resp[..end]); } else { print!("{}", filtered); }
     let _ = fs::remove_file(&meta);
 
     println!("== custom domain");

@@ -21,6 +21,7 @@ function makeEnv(overrides = {}) {
     APPROVAL_CODE: "approve-123",
     TOKEN_SECRET: "unit-test-hmac-secret-0123456789",
     RATE_LIMITER: allowAllLimiter(),
+    ALLOWED_REDIRECT_ORIGINS: "https://client.example",
     ...overrides,
   };
 }
@@ -300,12 +301,24 @@ test("authorize and register reject fragment, userinfo, non-HTTPS remote, and un
   const okLoopback = await issueTokens(env, "http://127.0.0.1:8787/callback");
   assert.ok(okLoopback.access_token);
 
-  const openEnv = makeEnv();
-  const openHttps = await issueTokens(openEnv, "https://any-client.example/cb");
-  assert.ok(openHttps.access_token);
+  const closedEnv = makeEnv({ ALLOWED_REDIRECT_ORIGINS: "" });
+  const closedAuth = await worker.fetch(
+    new Request(`https://gw.example/authorize?redirect_uri=${encodeURIComponent("https://any-client.example/cb")}`),
+    closedEnv,
+  );
+  assert.equal(closedAuth.status, 400);
+  const closedReg = await worker.fetch(
+    new Request("https://gw.example/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ redirect_uris: ["https://any-client.example/cb"] }),
+    }),
+    closedEnv,
+  );
+  assert.equal(closedReg.status, 400);
   const openBadFrag = await worker.fetch(
     new Request(`https://gw.example/authorize?redirect_uri=${encodeURIComponent("https://any-client.example/cb#x")}`),
-    openEnv,
+    closedEnv,
   );
   assert.equal(openBadFrag.status, 400);
 });
@@ -758,4 +771,164 @@ test("upstream timeout: pc.dsh_ask tools/call gets a budget above the 90s upstre
     { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "pc.dsh_ask", arguments: { prompt: "hi" } } },
   ]);
   assert.equal(upstreamTimeoutMsForBody(batch), 100000);
+});
+
+test("authorization_code is single-use via RATE_LIMITER and /token sets Cache-Control: no-store", async () => {
+  const counts = new Map();
+  const statefulLimiter = {
+    idFromName: (name) => name,
+    get: (name) => ({
+      fetch: async (urlStr) => {
+        const limit = Number(new URL(urlStr).searchParams.get("limit") || 120);
+        const next = (counts.get(name) || 0) + 1;
+        counts.set(name, next);
+        return Response.json({ allowed: next <= limit });
+      },
+    }),
+  };
+  const env = makeEnv({ RATE_LIMITER: statefulLimiter });
+  const verifier = "single-use-pkce-verifier-0123456789";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  const challenge = Buffer.from(digest).toString("base64url");
+
+  const authForm = new FormData();
+  authForm.set("approval", env.APPROVAL_CODE);
+  authForm.set("response_type", "code");
+  authForm.set("client_id", "mcp-client-1");
+  authForm.set("redirect_uri", "https://client.example/cb");
+  authForm.set("code_challenge", challenge);
+  authForm.set("code_challenge_method", "S256");
+
+  const authRes = await worker.fetch(
+    new Request("https://gw.example/authorize", { method: "POST", body: authForm }),
+    env,
+  );
+  assert.equal(authRes.status, 302);
+  const code = new URL(authRes.headers.get("location")).searchParams.get("code");
+  assert.ok(code);
+
+  const makeExchangeReq = () => {
+    const f = new FormData();
+    f.set("grant_type", "authorization_code");
+    f.set("code", code);
+    f.set("client_id", "mcp-client-1");
+    f.set("redirect_uri", "https://client.example/cb");
+    f.set("code_verifier", verifier);
+    return new Request("https://gw.example/token", { method: "POST", body: f });
+  };
+
+  const first = await worker.fetch(makeExchangeReq(), env);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("cache-control"), "no-store");
+  assert.equal(first.headers.get("pragma"), "no-cache");
+
+  const replay = await worker.fetch(makeExchangeReq(), env);
+  assert.equal(replay.status, 400);
+  assert.equal(replay.headers.get("cache-control"), "no-store");
+  assert.equal((await replay.json()).error, "invalid_grant");
+});
+
+test("/authorize rejects unsupported code_challenge_method and missing client_id", async () => {
+  const env = makeEnv();
+
+  const plainForm = new FormData();
+  plainForm.set("approval", env.APPROVAL_CODE);
+  plainForm.set("response_type", "code");
+  plainForm.set("client_id", "mcp-client-1");
+  plainForm.set("redirect_uri", "https://client.example/cb");
+  plainForm.set("code_challenge", "dummy-challenge");
+  plainForm.set("code_challenge_method", "plain");
+
+  const plainRes = await worker.fetch(
+    new Request("https://gw.example/authorize", { method: "POST", body: plainForm }),
+    env,
+  );
+  assert.equal(plainRes.status, 400);
+
+  const noClientForm = new FormData();
+  noClientForm.set("approval", env.APPROVAL_CODE);
+  noClientForm.set("response_type", "code");
+  noClientForm.set("redirect_uri", "https://client.example/cb");
+  noClientForm.set("code_challenge", "dummy-challenge");
+
+  const noClientRes = await worker.fetch(
+    new Request("https://gw.example/authorize", { method: "POST", body: noClientForm }),
+    env,
+  );
+  assert.equal(noClientRes.status, 400);
+});
+
+test("verifyToken rejects tokens missing numeric exp claim", async () => {
+  const env = makeEnv();
+  const noExpToken = await signTestToken(env.TOKEN_SECRET, {
+    t: "at",
+    v: "1",
+    cid: "mcp-client-1",
+  });
+  const res = await worker.fetch(
+    new Request("https://gw.example/mcp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${noExpToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    }),
+    env,
+  );
+  assert.equal(res.status, 401);
+});
+
+test("/token error responses always include Cache-Control: no-store and Pragma: no-cache", async () => {
+  const env = makeEnv();
+
+  const badFormRes = await worker.fetch(
+    new Request("https://gw.example/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{bad",
+    }),
+    env,
+  );
+  assert.equal(badFormRes.status, 400);
+  assert.equal(badFormRes.headers.get("cache-control"), "no-store");
+  assert.equal(badFormRes.headers.get("pragma"), "no-cache");
+
+  const badRefresh = new FormData();
+  badRefresh.set("grant_type", "refresh_token");
+  badRefresh.set("refresh_token", "invalid.token");
+  const badRefreshRes = await worker.fetch(
+    new Request("https://gw.example/token", { method: "POST", body: badRefresh }),
+    env,
+  );
+  assert.equal(badRefreshRes.status, 400);
+  assert.equal(badRefreshRes.headers.get("cache-control"), "no-store");
+  assert.equal(badRefreshRes.headers.get("pragma"), "no-cache");
+
+  const unsupported = new FormData();
+  unsupported.set("grant_type", "password");
+  const unsupportedRes = await worker.fetch(
+    new Request("https://gw.example/token", { method: "POST", body: unsupported }),
+    env,
+  );
+  assert.equal(unsupportedRes.status, 400);
+  assert.equal(unsupportedRes.headers.get("cache-control"), "no-store");
+  assert.equal(unsupportedRes.headers.get("pragma"), "no-cache");
+});
+
+test("M2M client_credentials rejects whitespace-only jti with Cache-Control: no-store", async () => {
+  const { privateKey, publicJwk } = await generateEs256KeyPair("vm-ws", "gemini-task-vm");
+  const env = makeEnv({ M2M_CLIENT_JWKS: JSON.stringify({ keys: [publicJwk] }) });
+  const nowSec = Math.floor(Date.now() / 1000);
+  const wsJtiJwt = await signEs256Jwt(
+    privateKey,
+    { alg: "ES256", typ: "JWT", kid: "vm-ws" },
+    { iss: "gemini-task-vm", sub: "gemini-task-vm", aud: "https://gw.example", iat: nowSec, exp: nowSec + 60, jti: "        " },
+  );
+  const form = new FormData();
+  form.set("grant_type", "client_credentials");
+  form.set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer");
+  form.set("client_assertion", wsJtiJwt);
+
+  const res = await worker.fetch(new Request("https://gw.example/token", { method: "POST", body: form }), env);
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.headers.get("pragma"), "no-cache");
 });

@@ -2,13 +2,26 @@
 // 認証: Authorization: Bearer <MEMORY_TOKEN>
 const TOKEN_HEADER = "Authorization";
 
-function timingSafeEqualStr(a, b) {
+const encoder = new TextEncoder();
+
+async function timingSafeEqualStr(a, b) {
   const sa = String(a || "");
   const sb = String(b || "");
-  if (!sa || !sb || sa.length !== sb.length) return false;
-  let diff = 0;
-  for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
-  return diff === 0;
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(sa)),
+    crypto.subtle.digest("SHA-256", encoder.encode(sb)),
+  ]);
+  let eq;
+  if (typeof crypto.subtle.timingSafeEqual === "function") {
+    eq = crypto.subtle.timingSafeEqual(da, db);
+  } else {
+    const la = new Uint8Array(da);
+    const lb = new Uint8Array(db);
+    let diff = la.length ^ lb.length;
+    for (let i = 0; i < la.length; i++) diff |= la[i] ^ lb[i];
+    eq = diff === 0;
+  }
+  return Boolean(sa && sb) && eq;
 }
 
 const TOOLS = [
@@ -220,9 +233,8 @@ function applyOp(graph, op, args) {
         const e = find(d.entityName);
         if (!e) continue;
         const drop = new Set(d.observations || []);
-        const before = e.observations.length;
         e.observations = e.observations.filter((o) => !drop.has(o));
-        removed.push({ entityName: d.entityName, count: before - e.observations.length });
+        removed.push({ entityName: d.entityName, count: drop.size });
       }
       return { removed };
     }
@@ -323,7 +335,7 @@ function textResult(payload, isError = false) {
 
 async function handle(message, env) {
   if (!message || typeof message !== "object" || Array.isArray(message)) {
-    return jsonRpcError(null, -32600, "Invalid Request");
+    return jsonRpcError(null, -32600, "invalid request");
   }
   const { id, method, params } = message;
   if (method === "initialize") {
@@ -373,14 +385,28 @@ export default {
 
     const auth = request.headers.get(TOKEN_HEADER) || "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    if (!env.MEMORY_TOKEN || !timingSafeEqualStr(token, env.MEMORY_TOKEN)) {
+    if (!env.MEMORY_TOKEN || !(await timingSafeEqualStr(token, env.MEMORY_TOKEN))) {
       return new Response(JSON.stringify({ error: "unauthorized" }), {
         status: 401,
         headers: { "Content-Type": "application/json", "WWW-Authenticate": "Bearer" },
       });
     }
 
-    const body = await request.json();
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return new Response(JSON.stringify(jsonRpcError(null, -32700, "parse error")), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (Array.isArray(body) && body.length === 0) {
+      return new Response(JSON.stringify(jsonRpcError(null, -32600, "empty batch")), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     const messages = Array.isArray(body) ? body : [body];
     const out = [];
     for (const m of messages) {

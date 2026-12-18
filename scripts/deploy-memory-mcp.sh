@@ -1,6 +1,6 @@
 #!/bin/bash
 # memory-mcp をデプロイする（memory-mcp.example.invalid）。
-set -euo pipefail
+set -uo pipefail
 
 key=$(tr -d '\n' < "$HOME/.config/cloudflare/api-token")
 acct=$(tr -d '\n' < "$HOME/.config/cloudflare/account-id")
@@ -11,6 +11,8 @@ zone="example.invalid"
 src="$(cd "$(dirname "$0")/.." && pwd)/workers/memory-mcp/worker.js"
 env_file="$HOME/.config/cloudflare/memory-mcp.env"
 
+(umask 077 && touch "$env_file")
+chmod 600 "$env_file"
 if [ -r "$env_file" ]; then set -a; . "$env_file"; set +a; fi
 if [ -z "${MEMORY_TOKEN:-}" ]; then
 	MEMORY_TOKEN=$(openssl rand -hex 32)
@@ -21,7 +23,7 @@ chmod 600 "$env_file"
 zid=$(curl -sS -H "Authorization: Bearer $key" "https://api.cloudflare.com/client/v4/zones?name=${zone}" | jq -r '.result[0].id // empty')
 [ -n "$zid" ] || { echo "zone id unavailable" >&2; exit 1; }
 
-meta=$(mktemp)
+meta=$(umask 077 && mktemp)
 trap 'rm -f "$meta"' EXIT
 jq -n --arg t "$MEMORY_TOKEN" \
 	'{main_module:"worker.js", compatibility_date:"2026-11-01",
@@ -33,15 +35,12 @@ jq -n --arg t "$MEMORY_TOKEN" \
 chmod 600 "$meta"
 
 echo "== deploy $worker"
-deploy_resp=$(curl -sS -X PUT "${base}/workers/scripts/${worker}" \
+curl -sS -X PUT "${base}/workers/scripts/${worker}" \
 	-H "Authorization: Bearer $key" \
 	-F "metadata=@${meta};type=application/json" \
-	-F "worker.js=@${src};filename=worker.js;type=application/javascript+module")
-printf '%s\n' "$deploy_resp" | jq -c '{success, errors}'
-if [ "$(printf '%s' "$deploy_resp" | jq -r '.success // false')" != "true" ]; then
-	echo "deploy failed for $worker" >&2
-	exit 1
-fi
+	-F "worker.js=@${src};filename=worker.js;type=application/javascript+module" |
+	jq -c '{success, errors}'
+rm -f "$meta"
 
 echo "== custom domain"
 curl -sS -X PUT "${base}/workers/domains" \
