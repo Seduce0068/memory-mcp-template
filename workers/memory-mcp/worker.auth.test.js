@@ -130,7 +130,7 @@ test("memory-mcp returns JSON-RPC Invalid Request (-32600) for null or primitive
     headers: {
       get: (name) => (String(name).toLowerCase() === "authorization" ? "Bearer valid-token" : null),
     },
-    text: async () => "null",
+    json: async () => null,
   };
   const res = await worker.fetch(nullReq, env);
   assert.equal(res.status, 200);
