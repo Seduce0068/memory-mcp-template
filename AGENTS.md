@@ -15,7 +15,7 @@
 ## Repository Layout
 
 - `workers/memory-mcp/`: Shared memory MCP server (Durable Objects) and `worker.auth.test.js`.
-- `workers/mcp-gateway/`: OAuth / SEP-1046 M2M gateway and `worker.auth.test.js`.
+- `workers/mcp-gateway/`: OAuth / SEP-1046 M2M gateway, `worker.auth.test.js`, and `worker.env-parse.test.js`.
 - `scripts/`: Deployment helpers (`deploy-memory-mcp.{rs,sh}`, `deploy-memory-gw.{rs,sh}`).
 - `.github/workflows/`: Worker regression tests (`tests.yml`) and Betterleaks commit scan (`secret-scan.yml`).
 - `README.md`: Architecture, endpoints, MCP tools, auth contract, and deployment prerequisites.
@@ -29,5 +29,5 @@ Run the checks enforced by `.github/workflows/tests.yml`:
 for f in scripts/*.sh; do bash -n "$f"; done
 
 # Worker auth and contract regression tests
-node --test workers/memory-mcp/worker.auth.test.js workers/mcp-gateway/worker.auth.test.js
+node --test workers/memory-mcp/worker.auth.test.js workers/mcp-gateway/worker.auth.test.js workers/mcp-gateway/worker.env-parse.test.js
 ```

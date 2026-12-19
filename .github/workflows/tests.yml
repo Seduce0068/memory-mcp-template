@@ -36,4 +36,4 @@ jobs:
           done
 
       - name: Worker auth regression tests
-        run: node --test workers/memory-mcp/worker.auth.test.js workers/mcp-gateway/worker.auth.test.js
+        run: node --test workers/memory-mcp/worker.auth.test.js workers/mcp-gateway/worker.auth.test.js workers/mcp-gateway/worker.env-parse.test.js
