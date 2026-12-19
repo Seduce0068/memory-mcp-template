@@ -1,6 +1,6 @@
 #!/bin/bash
 # memory-mcp をデプロイする（memory-mcp.example.invalid）。
-set -euo pipefail
+set -uo pipefail
 
 key=$(tr -d '\n' < "$HOME/.config/cloudflare/api-token")
 acct=$(tr -d '\n' < "$HOME/.config/cloudflare/account-id")
