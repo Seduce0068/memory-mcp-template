@@ -11,9 +11,9 @@ Cloudflare Workers と Durable Objects を前提とし、運用リポジトリ�
 
 - `workers/memory-mcp/` — 共有メモリ用 MCP サーバー（Durable Objects）
 - `workers/mcp-gateway/` — OAuth ゲートウェイ
-- `scripts/deploy-memory-mcp.rs` / `scripts/deploy-memory-mcp.sh`
+- `scripts/deploy-memory-mcp.rs`（`rust-script` 標準。互換用 `deploy-memory-mcp.sh` 同梱）
   — メモリ MCP のデプロイ手順
-- `scripts/deploy-memory-gw.rs` / `scripts/deploy-memory-gw.sh`
+- `scripts/deploy-memory-gw.rs`（`rust-script` 標準。互換用 `deploy-memory-gw.sh` 同梱）
   — ゲートウェイのデプロイ手順
 
 ## サニタイズ方針
