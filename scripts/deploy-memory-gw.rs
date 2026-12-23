@@ -25,6 +25,15 @@ fn jq_stdin(input: &str, args: &[&str]) -> String {
     child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
 }
 
+const ORIGINS_MISSING: &str = "ALLOWED_REDIRECT_ORIGINS missing: gateway deploy requires it (set it in the environment or ~/.config/cloudflare/memory-gw.env)";
+
+fn allowed_redirect_origins(raw: Option<&str>) -> Result<String, String> {
+    match raw {
+        Some(v) if !v.trim().is_empty() => Ok(v.to_string()),
+        _ => Err(ORIGINS_MISSING.to_string()),
+    }
+}
+
 fn main() {
     let home = home();
     let key = read_trim(&format!("{}/.config/cloudflare/api-token", home));
@@ -45,6 +54,11 @@ fn main() {
 
     let gw_env = format!("{}/.config/cloudflare/memory-gw.env", home);
     if std::path::Path::new(&gw_env).is_file() { source_env(&gw_env); }
+    let origins_raw = env::var("ALLOWED_REDIRECT_ORIGINS").ok();
+    let origins = match allowed_redirect_origins(origins_raw.as_deref()) {
+        Ok(v) => v,
+        Err(msg) => { eprintln!("{}", msg); std::process::exit(1); }
+    };
     let approval = match env::var("APPROVAL_CODE") { Ok(v) if !v.is_empty() => v, _ => {
         let code = Command::new("openssl").args(["rand","-hex","6"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         let _ = fs::OpenOptions::new().create(true).append(true).open(&gw_env).and_then(|mut f| { use std::io::Write; writeln!(f, "APPROVAL_CODE={}", code) });
@@ -68,9 +82,9 @@ fn main() {
     if zid.is_empty() { eprintln!("zone id unavailable"); std::process::exit(1); }
 
     let meta = Command::new("mktemp").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let filter = r#"{main_module:"worker.js", compatibility_date:"2026-11-01", observability:{enabled:true, head_sampling_rate:1}, bindings:[{type:"durable_object_namespace", name:"RATE_LIMITER", class_name:"RateLimiter"},{type:"plain_text", name:"UPSTREAM_URL", text:$url},{type:"secret_text", name:"UPSTREAM_HEADERS", text:$hd},{type:"plain_text", name:"ALLOWED_TOOLS", text:$tl},{type:"secret_text", name:"APPROVAL_CODE", text:$ac},{type:"secret_text", name:"TOKEN_SECRET", text:$ts}]}"#;
+    let filter = r#"{main_module:"worker.js", compatibility_date:"2026-11-01", observability:{enabled:true, head_sampling_rate:1}, bindings:[{type:"durable_object_namespace", name:"RATE_LIMITER", class_name:"RateLimiter"},{type:"plain_text", name:"UPSTREAM_URL", text:$url},{type:"secret_text", name:"UPSTREAM_HEADERS", text:$hd},{type:"plain_text", name:"ALLOWED_TOOLS", text:$tl},{type:"plain_text", name:"ALLOWED_REDIRECT_ORIGINS", text:$ao},{type:"secret_text", name:"APPROVAL_CODE", text:$ac},{type:"secret_text", name:"TOKEN_SECRET", text:$ts}]}"#;
     let f = fs::File::create(&meta).unwrap();
-    let _ = Command::new("jq").args(["-n","--arg","url","https://memory-mcp.example.invalid/mcp","--arg","hd",&headers,"--arg","tl",tools,"--arg","ac",&approval,"--arg","ts",&token_secret,filter]).stdout(f).status();
+    let _ = Command::new("jq").args(["-n","--arg","url","https://memory-mcp.example.invalid/mcp","--arg","hd",&headers,"--arg","tl",tools,"--arg","ao",&origins,"--arg","ac",&approval,"--arg","ts",&token_secret,filter]).stdout(f).status();
     let _ = Command::new("chmod").args(["600",&meta]).status();
 
     println!("== deploy {}", worker);
@@ -83,4 +97,21 @@ fn main() {
     let jqdom = Command::new("jq").args(["-n","--arg","z",&zid,"--arg","h",domain,"--arg","s",worker,r#"{zone_id:$z, hostname:$h, service:$s, environment:"production"}"#]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let dom_resp = Command::new("curl").args(["-sS","-X","PUT",&format!("{}/workers/domains",base)]).arg("-H").arg(format!("Authorization: Bearer {}",key)).arg("-H").arg("Content-Type: application/json").arg("--data").arg(&jqdom).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     let _ = jq_stdin(&dom_resp, &["-c","{success, errors, hostname: .result.hostname}"]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_redirect_origins_requires_non_empty_value() {
+        assert_eq!(allowed_redirect_origins(None), Err(ORIGINS_MISSING.to_string()));
+        assert_eq!(allowed_redirect_origins(Some("")), Err(ORIGINS_MISSING.to_string()));
+        assert_eq!(allowed_redirect_origins(Some("   ")), Err(ORIGINS_MISSING.to_string()));
+    }
+
+    #[test]
+    fn allowed_redirect_origins_keeps_configured_value() {
+        assert_eq!(allowed_redirect_origins(Some("https://client.example.com")).as_deref(), Ok("https://client.example.com"));
+    }
 }
