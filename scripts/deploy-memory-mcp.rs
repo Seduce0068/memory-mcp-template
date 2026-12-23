@@ -4,6 +4,7 @@
 use std::env;
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 fn home() -> String { env::var("HOME").unwrap_or_default() }
@@ -14,6 +15,47 @@ fn jq_stdin(input: &str, args: &[&str]) -> String {
     };
     if let Some(mut stdin) = child.stdin.take() { let _ = stdin.write_all(input.as_bytes()); }
     child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+}
+
+/// Writes `content` to `path` as a private file.
+///
+/// On Unix the file is created with mode 0600 and an existing file is
+/// tightened to 0600 before the secret is written, so there is no window in
+/// which other users can read it. Permission errors are returned to the
+/// caller instead of being ignored.
+fn write_private_file(path: &Path, content: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(content.as_bytes())?;
+        file.flush()?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, content)?;
+    }
+    Ok(())
+}
+
+/// Tightens the mode of an existing secret file to 0600 on Unix.
+fn enforce_private_mode(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 fn main() {
@@ -44,9 +86,14 @@ fn main() {
     if memory_token.is_empty() {
         memory_token = Command::new("openssl").args(["rand","-hex","32"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         let content = format!("MEMORY_TOKEN={}\n", memory_token);
-        let _ = fs::write(&env_file, content);
+        if let Err(e) = write_private_file(Path::new(&env_file), &content) {
+            eprintln!("failed to write {} with mode 0600: {}", env_file, e);
+            std::process::exit(1);
+        }
+    } else if let Err(e) = enforce_private_mode(Path::new(&env_file)) {
+        eprintln!("failed to set mode 0600 on {}: {}", env_file, e);
+        std::process::exit(1);
     }
-    let _ = Command::new("chmod").args(["600",&env_file]).status();
 
     let zout = Command::new("curl").args(["-sS","-H",&format!("Authorization: Bearer {}",key),&format!("https://api.cloudflare.com/client/v4/zones?name={}",zone)]).output();
     let zbody = zout.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
@@ -69,4 +116,64 @@ fn main() {
     let jqdom = Command::new("jq").args(["-n","--arg","z",&zid,"--arg","h",domain,"--arg","s",worker,r#"{zone_id:$z, hostname:$h, service:$s, environment:"production"}"#]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let dom_resp = Command::new("curl").args(["-sS","-X","PUT",&format!("{}/workers/domains",base)]).arg("-H").arg(format!("Authorization: Bearer {}",key)).arg("-H").arg("Content-Type: application/json").arg("--data").arg(&jqdom).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     let _ = jq_stdin(&dom_resp, &["-c","{success, errors, hostname: .result.hostname}"]);
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("mem-env-perms-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn new_file_is_created_with_mode_0600() {
+        let dir = temp_dir("new");
+        let path = dir.join("memory-mcp.env");
+        write_private_file(&path, "MEMORY_TOKEN=abc\n").unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "MEMORY_TOKEN=abc\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn existing_world_readable_file_is_tightened_to_0600() {
+        let dir = temp_dir("existing");
+        let path = dir.join("memory-mcp.env");
+        fs::write(&path, "MEMORY_TOKEN=old\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode_of(&path), 0o644);
+        write_private_file(&path, "MEMORY_TOKEN=new\n").unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "MEMORY_TOKEN=new\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn enforce_private_mode_tightens_existing_file() {
+        let dir = temp_dir("enforce");
+        let path = dir.join("memory-mcp.env");
+        fs::write(&path, "MEMORY_TOKEN=abc\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        enforce_private_mode(&path).unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_private_file_reports_errors() {
+        let dir = temp_dir("missing");
+        let path = dir.join("no-such-dir").join("memory-mcp.env");
+        assert!(write_private_file(&path, "MEMORY_TOKEN=abc\n").is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
