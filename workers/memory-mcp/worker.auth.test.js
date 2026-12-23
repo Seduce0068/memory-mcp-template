@@ -121,6 +121,29 @@ test("memory-mcp returns 400 JSON-RPC parse error on invalid JSON and invalid re
   assert.equal(emptyBatchBody.error?.code, -32600);
 });
 
+test("memory-mcp does not reply to JSON-RPC notifications but replies to requests with id", async () => {
+  const post = (body) => ({
+    url: "https://example.test/mcp",
+    method: "POST",
+    headers: { get: (name) => (String(name).toLowerCase() === "authorization" ? "Bearer valid-token" : null) },
+    json: async () => body,
+    arrayBuffer: async () => new ArrayBuffer(0),
+  });
+
+  for (const notification of [
+    { jsonrpc: "2.0", method: "notifications/cancelled" },
+    { jsonrpc: "2.0", method: "tools/call", params: { name: "read_graph", arguments: {} } },
+  ]) {
+    const res = await worker.fetch(post(notification), env);
+    assert.equal(res.status, 204);
+    assert.equal(res.body, null);
+  }
+
+  const res = await worker.fetch(post({ jsonrpc: "2.0", id: 7, method: "ping" }), env);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { jsonrpc: "2.0", id: 7, result: {} });
+});
+
 test("MemoryStore skips storage.put on read-only ops and persists on write ops", async () => {
   let putCalls = 0;
   let stored = { entities: [], relations: [] };
