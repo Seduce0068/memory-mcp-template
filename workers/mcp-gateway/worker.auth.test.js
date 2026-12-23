@@ -87,24 +87,44 @@ async function issueTokens(env, redirectUri = "https://client.example/cb") {
 }
 
 test("default access_token TTL is 24h and refresh_token returns a sliding refresh_token", async () => {
-  const env = makeEnv();
+  const counts = new Map();
+  const statefulLimiter = {
+    idFromName: (name) => name,
+    get: (name) => ({
+      fetch: async (urlStr) => {
+        const limit = Number(new URL(urlStr).searchParams.get("limit") || 120);
+        const next = (counts.get(name) || 0) + 1;
+        counts.set(name, next);
+        return Response.json({ allowed: next <= limit });
+      },
+    }),
+  };
+  const env = makeEnv({ RATE_LIMITER: statefulLimiter });
   const initial = await issueTokens(env);
   assert.equal(initial.expires_in, 86400);
   assert.ok(initial.refresh_token);
 
-  const refForm = new FormData();
-  refForm.set("grant_type", "refresh_token");
-  refForm.set("refresh_token", initial.refresh_token);
+  const makeRefreshReq = () => {
+    const f = new FormData();
+    f.set("grant_type", "refresh_token");
+    f.set("refresh_token", initial.refresh_token);
+    return new Request("https://gw.example/token", { method: "POST", body: f });
+  };
 
-  const refRes = await worker.fetch(
-    new Request("https://gw.example/token", { method: "POST", body: refForm }),
-    env,
-  );
+  const refRes = await worker.fetch(makeRefreshReq(), env);
   assert.equal(refRes.status, 200);
   const refreshed = await refRes.json();
   assert.equal(refreshed.expires_in, 86400);
   assert.ok(refreshed.access_token);
   assert.ok(refreshed.refresh_token);
+  assert.notEqual(refreshed.refresh_token, initial.refresh_token);
+  const rotated = JSON.parse(Buffer.from(refreshed.refresh_token.split(".")[0], "base64url").toString());
+  assert.equal(typeof rotated.jti, "string");
+  assert.ok(rotated.jti.length >= 8);
+
+  const replay = await worker.fetch(makeRefreshReq(), env);
+  assert.equal(replay.status, 400);
+  assert.equal((await replay.json()).error, "invalid_grant");
 });
 
 test("invalid bearer token returns 401 with RFC 6750 error=invalid_token", async () => {

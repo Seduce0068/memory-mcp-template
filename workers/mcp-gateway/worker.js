@@ -793,6 +793,7 @@ export default {
             refresh_token: await signToken(secret, {
               t: "rt",
               v: tokVer,
+              jti: crypto.randomUUID(),
               cid: payload.cid,
               exp: Math.min(now + REFRESH_TOKEN_TTL_MS, absExp),
               abs_exp: absExp,
@@ -815,6 +816,12 @@ export default {
           logReject("refresh_abs_exp_exceeded");
           return json({ error: "invalid_grant" }, 400, TOKEN_NO_STORE_HEADERS);
         }
+        if (typeof payload.jti === "string" && payload.jti.trim().length >= 8) {
+          if (!(await checkRate(env, `rt:${payload.jti}`, { limit: 1, windowMs: Math.max(absExp - now, 0) + 60_000, failClosed: true }))) {
+            logReject("refresh_token_replayed");
+            return json({ error: "invalid_grant" }, 400, TOKEN_NO_STORE_HEADERS);
+          }
+        }
         return json(
           {
             access_token: await signToken(secret, { t: "at", v: tokVer, cid: payload.cid, exp: now + ttlSecs * 1000 }),
@@ -823,6 +830,7 @@ export default {
             refresh_token: await signToken(secret, {
               t: "rt",
               v: tokVer,
+              jti: crypto.randomUUID(),
               cid: payload.cid,
               exp: Math.min(now + REFRESH_TOKEN_TTL_MS, absExp),
               abs_exp: absExp,

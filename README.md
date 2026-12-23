@@ -40,6 +40,10 @@ Cloudflare Workers と Durable Objects を前提とし、運用リポジトリ�
 
 - memory-mcp: `MEMORY_TOKEN`（Bearer）。未設定または不一致は 401。
 - gateway: `APPROVAL_CODE`（承認）、`CLI_TOKEN`（/cli）、M2M JWT（設定時）。`ALLOWED_REDIRECT_ORIGINS` は必須です（未設定時はリダイレクトを許可しません）。デプロイスクリプトは未設定時に停止します。
+- gateway の refresh_token は更新のたびにローテーションし、`jti` 単位で `RATE_LIMITER` による単回使用を強制します。使用済みトークンの再利用は 400 `invalid_grant` になります。
+  - 単回使用の記録はトークン内ではなく `RATE_LIMITER`（Durable Object）に依存するため、バインディングが無い・応答不能の場合は fail-closed で更新を拒否します（デプロイスクリプトは `RATE_LIMITER` を常にバインドします）。
+  - `jti` を持たない旧 refresh_token は互換のため受理し、再利用検知の対象外です（トークン自身の有効期限まで有効）。新規発行分はすべて `jti` 付きです。
+  - 盗まれた refresh_token を先に使われた場合、正規クライアントは `invalid_grant` で検知できますが、攻撃側が得た新しいトークンを失効させる仕組みはありません（トークン一族の一括失効はステートレス設計では不可）。
 
 ```bash
 export ALLOWED_REDIRECT_ORIGINS='https://client.example.com'
