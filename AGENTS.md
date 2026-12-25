@@ -15,8 +15,13 @@
 ## Repository Layout
 
 - `workers/memory-mcp/`: Shared memory MCP server (Durable Objects) and `worker.auth.test.js`.
-- `workers/mcp-gateway/`: OAuth / SEP-1046 M2M gateway, `worker.auth.test.js`, and `worker.env-parse.test.js`.
-- `scripts/`: Deployment helpers (`deploy-memory-mcp.{rs,sh}`, `deploy-memory-gw.{rs,sh}`).
+- `workers/mcp-gateway/`: OAuth / SEP-1046 M2M gateway, `worker.auth.test.js`, and
+  `worker.env-parse.test.js`. **Canonical source of truth is
+  `Seduce0068/passkey-gateway-template` (`workers/mcp-gateway/`)**; this copy is kept in sync
+  one-way so standalone deployment (`scripts/deploy-memory-gw.rs`) and tests remain self-contained.
+  Do not diverge here—land changes in `passkey-gateway-template` first, then sync.
+- `scripts/`: Rust deployment helpers (`deploy-memory-mcp.rs`, `deploy-memory-gw.rs`; run with
+  `rust-script`). Legacy `.sh` deploy scripts are retired.
 - `.github/workflows/`: Worker regression tests (`tests.yml`) and Betterleaks commit scan (`secret-scan.yml`).
 - `README.md`: Architecture, endpoints, MCP tools, auth contract, and deployment prerequisites.
 
@@ -25,8 +30,12 @@
 Run the checks enforced by `.github/workflows/tests.yml`:
 
 ```bash
-# Shell syntax check
-for f in scripts/*.sh; do bash -n "$f"; done
+# Rust deploy script compile check
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+for f in scripts/*.rs; do
+  rustc --edition 2021 --crate-type bin --emit=metadata -o "$tmp_dir/$(basename "$f" .rs).rmeta" "$f"
+done
 
 # Worker auth and contract regression tests
 node --test workers/memory-mcp/worker.auth.test.js workers/mcp-gateway/worker.auth.test.js workers/mcp-gateway/worker.env-parse.test.js
