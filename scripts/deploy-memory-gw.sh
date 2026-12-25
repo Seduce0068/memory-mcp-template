@@ -28,13 +28,6 @@ if [ -r "$gw_env" ]; then
 	. "$gw_env"
 	set +a
 fi
-case "${ALLOWED_REDIRECT_ORIGINS:-}" in
-*[![:space:]]*) ;;
-*)
-	echo "ALLOWED_REDIRECT_ORIGINS missing: gateway deploy requires it (set it in the environment or ~/.config/cloudflare/memory-gw.env)" >&2
-	exit 1
-	;;
-esac
 if [ -z "${APPROVAL_CODE:-}" ]; then
 	APPROVAL_CODE=$(openssl rand -hex 6)
 	printf 'APPROVAL_CODE=%s\n' "$APPROVAL_CODE" >>"$gw_env"
@@ -66,7 +59,7 @@ zid=$(curl -fsS -K "$curl_cfg" "https://api.cloudflare.com/client/v4/zones?name=
 
 meta=$(umask 077 && mktemp)
 jq -n --arg url "https://memory-mcp.example.invalid/mcp" --arg hd "$headers" --arg tl "$tools" \
-	--arg ao "$ALLOWED_REDIRECT_ORIGINS" --arg ac "$APPROVAL_CODE" --arg ts "$TOKEN_SECRET" \
+	--arg ac "$APPROVAL_CODE" --arg ts "$TOKEN_SECRET" \
 	'{main_module:"worker.js", compatibility_date:"2026-11-01",
 	  observability:{enabled:true, head_sampling_rate:1},
 	  bindings:[
@@ -74,7 +67,6 @@ jq -n --arg url "https://memory-mcp.example.invalid/mcp" --arg hd "$headers" --a
 		{type:"plain_text", name:"UPSTREAM_URL", text:$url},
 		{type:"secret_text", name:"UPSTREAM_HEADERS", text:$hd},
 		{type:"plain_text", name:"ALLOWED_TOOLS", text:$tl},
-		{type:"plain_text", name:"ALLOWED_REDIRECT_ORIGINS", text:$ao},
 		{type:"secret_text", name:"APPROVAL_CODE", text:$ac},
 		{type:"secret_text", name:"TOKEN_SECRET", text:$ts}]}' >"$meta"
 chmod 600 "$meta"

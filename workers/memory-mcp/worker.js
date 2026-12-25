@@ -354,27 +354,22 @@ async function handle(message, env) {
   if (!message || typeof message !== "object" || Array.isArray(message)) {
     return jsonRpcError(null, -32600, "invalid request");
   }
-  if (typeof message.method !== "string") {
-    return jsonRpcError(null, -32600, "invalid request");
-  }
-  const isNotification = !("id" in message);
-  const reply = (res) => (isNotification ? null : res);
   const { id, method, params } = message;
   if (method === "initialize") {
-    return reply(jsonRpc(id, {
+    return jsonRpc(id, {
       protocolVersion: params?.protocolVersion || "2025-06-18",
       capabilities: { tools: {} },
       serverInfo: { name: "memory-mcp", version: "1.0.0" },
-    }));
+    });
   }
   if (method === "notifications/initialized") return null;
-  if (method === "ping") return reply(jsonRpc(id, {}));
-  if (method === "tools/list") return reply(jsonRpc(id, { tools: TOOLS }));
+  if (method === "ping") return jsonRpc(id, {});
+  if (method === "tools/list") return jsonRpc(id, { tools: TOOLS });
   if (method === "tools/call") {
     const name = params?.name;
     const args = params?.arguments || {};
     if (!TOOLS.some((t) => t.name === name)) {
-      return reply(jsonRpcError(id, -32601, `unknown tool: ${name}`));
+      return jsonRpcError(id, -32601, `unknown tool: ${name}`);
     }
     try {
       const stub = env.MEMORY.get(env.MEMORY.idFromName("graph"));
@@ -383,12 +378,12 @@ async function handle(message, env) {
         body: JSON.stringify({ op: name, args }),
       });
       const data = await res.json();
-      return reply(jsonRpc(id, textResult(data.result)));
+      return jsonRpc(id, textResult(data.result));
     } catch (e) {
-      return reply(jsonRpc(id, textResult({ error: String(e) }, true)));
+      return jsonRpc(id, textResult({ error: String(e) }, true));
     }
   }
-  return reply(jsonRpcError(id, -32601, `unknown method: ${method}`));
+  return jsonRpcError(id, -32601, `unknown method: ${method}`);
 }
 
 export default {
@@ -435,7 +430,7 @@ export default {
       const res = await handle(m, env);
       if (res) out.push(res);
     }
-    if (out.length === 0) return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+    if (out.length === 0) return new Response(null, { status: 202, headers: { "Cache-Control": "no-store" } });
     return new Response(JSON.stringify(Array.isArray(body) ? out : out[0]), {
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
     });
