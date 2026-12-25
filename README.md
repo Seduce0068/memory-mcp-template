@@ -10,11 +10,22 @@ Cloudflare Workers と Durable Objects を前提とし、運用リポジトリ�
 ## 構成
 
 - `workers/memory-mcp/` — 共有メモリ用 MCP サーバー（Durable Objects）
-- `workers/mcp-gateway/` — OAuth ゲートウェイ
-- `scripts/deploy-memory-mcp.rs`（`rust-script` 標準。互換用 `deploy-memory-mcp.sh` 同梱）
-  — メモリ MCP のデプロイ手順
-- `scripts/deploy-memory-gw.rs`（`rust-script` 標準。互換用 `deploy-memory-gw.sh` 同梱）
-  — ゲートウェイのデプロイ手順
+- `workers/mcp-gateway/` — OAuth ゲートウェイ（正本は
+  [`Seduce0068/passkey-gateway-template`](https://github.com/Seduce0068/passkey-gateway-template)
+  の `workers/mcp-gateway/`。単体テンプレート実行・テスト用の同期コピー）
+- `scripts/deploy-memory-mcp.rs`（`rust-script`）— メモリ MCP のデプロイ手順
+- `scripts/deploy-memory-gw.rs`（`rust-script`）— ゲートウェイのデプロイ手順
+
+## 同期ポリシー（`workers/mcp-gateway`）
+
+- `workers/mcp-gateway/` の正本（Single Source of Truth）は
+  [`Seduce0068/passkey-gateway-template`](https://github.com/Seduce0068/passkey-gateway-template)
+  側の `workers/mcp-gateway/` です。
+- 本リポジトリは `scripts/deploy-memory-gw.rs` による単体デプロイと回帰テストを
+  自己完結させるため、正本からの一方向同期コピーを同梱しています。
+- `workers/mcp-gateway/` の機能追加・バグ修正は正本リポジトリ側で行い、
+  本リポジトリには一方向同期で取り込んでください（本リポジトリ側での直接改変によるドリフトを避けます）。
+- 同期後は `npm test` で `workers/mcp-gateway/` を含む全テストが通ることを確認してください。
 
 ## サニタイズ方針
 
@@ -55,7 +66,7 @@ memory-mcp は単一共有グラフ（Durable Object `graph`）を全トーク�
 
 ### デプロイ前提と秘密情報
 
-- 必要コマンド: `curl` / `jq` / `openssl` / `rust-script`（rs 版スクリプト使用時）
+- 必要コマンド: `curl` / `jq` / `openssl` / `rust-script`
 - Cloudflare 認証情報ファイル（`~/.config/cloudflare/` 配下）と対象ゾーン/ドメインの事前作成
 - スクリプトが生成する秘密値（MEMORY_TOKEN / APPROVAL_CODE / TOKEN_SECRET）はローカル env ファイルへ 0600 で保存されます。共有・バックアップ時は除外し、ローテーション手順を運用に含めてください。
 

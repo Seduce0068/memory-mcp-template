@@ -27,12 +27,14 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Bash syntax check
+      - name: Rust deploy script compile check
         shell: bash
         run: |
           set -euo pipefail
-          for f in scripts/*.sh; do
-            bash -n "$f"
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          for f in scripts/*.rs; do
+            rustc --edition 2021 --crate-type bin --emit=metadata -o "$tmp_dir/$(basename "$f" .rs).rmeta" "$f"
           done
 
       - name: Worker auth regression tests
