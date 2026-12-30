@@ -72,5 +72,5 @@ memory-mcp は単一共有グラフ（Durable Object `graph`）を全トーク�
 
 ## ライセンス
 
-AGPL-3.0（GNU Affero General Public License v3.0）。
+MIT License（Copyright (c) 2026 Seduce0068）。
 詳細は `LICENSE` を参照してください。
