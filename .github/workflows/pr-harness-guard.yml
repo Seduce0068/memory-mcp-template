@@ -1,13 +1,12 @@
 name: pr-harness-guard
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [master]
     types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: pr-harness-guard-${{ github.event.pull_request.number || github.run_id }}
