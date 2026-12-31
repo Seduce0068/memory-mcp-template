@@ -20,8 +20,8 @@
   `Seduce0068/passkey-gateway-template` (`workers/mcp-gateway/`)**; this copy is kept in sync
   one-way so standalone deployment (`scripts/deploy-memory-gw.rs`) and tests remain self-contained.
   Do not diverge here—land changes in `passkey-gateway-template` first, then sync.
-- `scripts/`: Rust deployment helpers (`deploy-memory-mcp.rs`, `deploy-memory-gw.rs`; run with
-  `rust-script`). Legacy `.sh` deploy scripts are retired.
+- `scripts/`: Rust deployment helpers (`deploy_common.rs` shared module; `deploy-memory-mcp.rs`,
+  `deploy-memory-gw.rs`; run with `rust-script`). Legacy `.sh` deploy scripts are retired.
 - `.github/workflows/`: Worker regression tests (`tests.yml`) and Betterleaks commit scan (`secret-scan.yml`).
 - `README.md`: Architecture, endpoints, MCP tools, auth contract, and deployment prerequisites.
 
@@ -34,7 +34,11 @@ Run the checks enforced by `.github/workflows/tests.yml`:
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 for f in scripts/*.rs; do
-  rustc --edition 2021 --crate-type bin --emit=metadata -o "$tmp_dir/$(basename "$f" .rs).rmeta" "$f"
+  crate=bin
+  if [ "$(basename "$f")" = "deploy_common.rs" ]; then
+    crate=lib
+  fi
+  rustc --edition 2021 --crate-type "$crate" --emit=metadata -o "$tmp_dir/$(basename "$f" .rs).rmeta" "$f"
 done
 
 # Worker auth and contract regression tests
