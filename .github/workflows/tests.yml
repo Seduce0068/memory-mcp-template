@@ -34,7 +34,11 @@ jobs:
           tmp_dir="$(mktemp -d)"
           trap 'rm -rf "$tmp_dir"' EXIT
           for f in scripts/*.rs; do
-            rustc --edition 2021 --crate-type bin --emit=metadata -o "$tmp_dir/$(basename "$f" .rs).rmeta" "$f"
+            crate=bin
+            if [ "$(basename "$f")" = "deploy_common.rs" ]; then
+              crate=lib
+            fi
+            rustc --edition 2021 --crate-type "$crate" --emit=metadata -o "$tmp_dir/$(basename "$f" .rs).rmeta" "$f"
           done
 
       - name: Worker auth regression tests
