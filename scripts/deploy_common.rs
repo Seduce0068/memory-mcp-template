@@ -855,3 +855,81 @@ pub fn deploy_mcp_gateway(spec: McpGatewaySpec<'_>) -> Result<(), String> {
         spec.ipv4_only,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unquote_removes_matching_quotes() {
+        assert_eq!(unquote("\"hello\""), "hello");
+        assert_eq!(unquote("'hello'"), "hello");
+        assert_eq!(unquote("\"mismatch'"), "\"mismatch'");
+        assert_eq!(unquote("plain"), "plain");
+        assert_eq!(unquote("\"\""), "");
+    }
+
+    #[test]
+    fn parse_env_content_handles_comments_export_and_quotes() {
+        let input = r#"
+# comment
+export FOO=bar
+BAZ="hello world"
+QUOTED='single'
+EMPTY=
+INVALID_LINE
+SPACED = value
+"#;
+        let map = parse_env_content(input);
+        assert_eq!(map.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(map.get("BAZ").map(String::as_str), Some("hello world"));
+        assert_eq!(map.get("QUOTED").map(String::as_str), Some("single"));
+        assert_eq!(map.get("EMPTY").map(String::as_str), Some(""));
+        assert!(!map.contains_key("INVALID_LINE"));
+        assert_eq!(map.get("SPACED").map(String::as_str), Some("value"));
+    }
+
+    #[test]
+    fn json_escape_escapes_control_and_quotes() {
+        assert_eq!(json_escape("a\"b\\c\n\r\t"), "\"a\\\"b\\\\c\\n\\r\\t\"");
+        assert_eq!(json_escape("plain"), "\"plain\"");
+    }
+
+    #[test]
+    fn json_string_object_escapes_keys_and_values() {
+        let out = json_string_object(&[("k\"ey", "v\nalue"), ("plain", "ok")]);
+        assert_eq!(out, "{\"k\\\"ey\":\"v\\nalue\",\"plain\":\"ok\"}");
+    }
+
+    #[test]
+    fn format_curl_auth_config_builds_bearer_header() {
+        let cfg = format_curl_auth_config("token-123").unwrap();
+        assert_eq!(cfg, "header = \"Authorization: Bearer token-123\"\n");
+        let escaped = format_curl_auth_config("tok\"en").unwrap();
+        assert_eq!(escaped, "header = \"Authorization: Bearer tok\\\"en\"\n");
+        assert!(format_curl_auth_config("bad\n token").is_err());
+        assert!(format_curl_auth_config("").is_err());
+    }
+
+    #[test]
+    fn redirect_origin_validation_accepts_expected_forms() {
+        assert!(is_valid_redirect_origin("https://example.com"));
+        assert!(is_valid_redirect_origin("https://example.com/callback"));
+        assert!(is_valid_redirect_origin("http://localhost"));
+        assert!(is_valid_redirect_origin("http://localhost:8787"));
+        assert!(is_valid_redirect_origin("http://127.0.0.1:3000"));
+        assert!(is_valid_redirect_origin("http://[::1]:3000"));
+        assert!(!is_valid_redirect_origin("http://example.com"));
+        assert!(!is_valid_redirect_origin("https://"));
+        assert!(!is_valid_redirect_origin("https://evil@example.com"));
+        assert!(!is_valid_redirect_origin("ftp://localhost"));
+    }
+
+    #[test]
+    fn validate_allowed_redirect_origins_rejects_empty_and_invalid() {
+        assert!(validate_allowed_redirect_origins("").is_err());
+        assert!(validate_allowed_redirect_origins("http://example.com").is_err());
+        let ok = validate_allowed_redirect_origins("https://a.example, http://localhost:3000").unwrap();
+        assert_eq!(ok, vec!["https://a.example", "http://localhost:3000"]);
+    }
+}
